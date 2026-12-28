@@ -3658,7 +3658,7 @@ bot.on("callback_query", async (query) => {
         resultMessage += `✅ Бэкап успешно создан\n\n`;
         resultMessage += `📦 <b>Архив:</b> <code>${archiveName}</code>\n`;
         resultMessage += `📊 <b>Размер:</b> ${archiveSize}\n\n`;
-        resultMessage += `<i>💡 Бэкапы хранятся 30 дней\nАвтоматический бэкап: каждые 3 дня в 03:00</i>`;
+        resultMessage += `<i>💡 Бэкапы хранятся 30 дней\nАвтоматический бэкап: каждое воскресенье в 03:00</i>`;
         
         bot.editMessageText(resultMessage, {
           chat_id: chatId,
@@ -3745,6 +3745,13 @@ bot.on("callback_query", async (query) => {
           return;
         }
         
+        // Суммарный размер папки бэкапов
+        let totalSize = "н/д";
+        try {
+          const { stdout: sizeOut } = await execAsync(`du -sh "${backupDir}" 2>/dev/null | cut -f1`);
+          totalSize = sizeOut.trim() || "н/д";
+        } catch { /* ignore */ }
+
         // Парсим список файлов
         const lines = stdout.trim().split('\n');
         let resultMessage = `📂 <b>Список резервных копий</b>\n\n`;
@@ -3762,6 +3769,7 @@ bot.on("callback_query", async (query) => {
           }
         });
         
+        resultMessage += `<b>💾 Всего занято: ${totalSize}</b>\n\n`;
         resultMessage += `<i>💡 Для восстановления используй скрипт restore.sh на сервере</i>`;
         
         bot.editMessageText(resultMessage, {
@@ -3791,6 +3799,222 @@ bot.on("callback_query", async (query) => {
           text: "❌ Ошибка",
           show_alert: true,
         });
+      }
+      return;
+    }
+
+    // Очистка старых бэкапов (для админа) — оставляем последние KEEP_BACKUPS
+    if (data === "admin_cleanup_backups") {
+      if (!isAdmin(userId)) {
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Доступ запрещен",
+          show_alert: true,
+        });
+        return;
+      }
+
+      try {
+        const { exec } = await import("child_process");
+        const { promisify } = await import("util");
+        const execAsync = promisify(exec);
+        const backupDir = "/home/xray-vpn/backups";
+        const KEEP_BACKUPS = 5;
+
+        // Удаляем всё, кроме KEEP_BACKUPS последних архивов
+        const { stdout } = await execAsync(
+          `cd "${backupDir}" && ls -1t backup_*.tar.gz 2>/dev/null | tail -n +${KEEP_BACKUPS + 1} | tee /tmp/to-delete.txt | xargs -r rm -f; ` +
+          `count=$(ls -1 backup_*.tar.gz 2>/dev/null | wc -l); ` +
+          `deleted=$(wc -l < /tmp/to-delete.txt 2>/dev/null || echo 0); ` +
+          `size=$(du -sh "${backupDir}" 2>/dev/null | cut -f1); ` +
+          `echo "осталось:$count удалено:$deleted размер:$size"`
+        );
+
+        const match = stdout.match(/осталось:(\d+) удалено:(\d+) размер:(\S+)/);
+        const kept = match ? match[1] : "?";
+        const deleted = match ? match[2] : "?";
+        const size = match ? match[3] : "?";
+
+        bot.editMessageText(
+          `🗑 <b>Очистка бэкапов завершена</b>\n\n` +
+            `🗑 Удалено старых: <b>${deleted}</b>\n` +
+            `📦 Осталось копий: <b>${kept}</b> (последние ${KEEP_BACKUPS})\n` +
+            `💾 Занято в папке: <b>${size}</b>`,
+          {
+            chat_id: chatId,
+            message_id: query.message.message_id,
+            parse_mode: "HTML",
+          }
+        );
+
+        bot.answerCallbackQuery(query.id, {
+          text: "✅ Очистка завершена",
+          show_alert: false,
+        });
+      } catch (error) {
+        console.error("Ошибка очистки бэкапов:", error);
+        bot.answerCallbackQuery(query.id, {
+          text: `❌ Ошибка: ${error.message}`,
+          show_alert: true,
+        });
+      }
+      return;
+    }
+
+    // Включение диагностики (для админа)
+    if (data === "diag_on" || data === "diag_off") {
+      if (!isAdmin(userId)) {
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Доступ запрещен",
+          show_alert: true,
+        });
+        return;
+      }
+
+      try {
+        const fs = await import("fs");
+        const STATE_FILE = "/home/yaronetworktool-bot/bot/diagnostics-state.json";
+        const enabled = data === "diag_on";
+        fs.writeFileSync(STATE_FILE, JSON.stringify({
+          enabled,
+          changedAt: new Date().toISOString(),
+          changedBy: userId,
+        }));
+
+        bot.editMessageText(
+          `🩺 <b>Диагностика ${enabled ? "включена" : "выключена"}</b>\n\n` +
+            (enabled
+              ? `Каждые 5 минут логи проверяются на ошибки (429/краши).\nО проблемах и устранении сообщения будут приходить сюда.`
+              : `Проверки остановлены. Проверки не выполняются.`),
+          {
+            chat_id: chatId,
+            message_id: query.message.message_id,
+            parse_mode: "HTML",
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  enabled
+                    ? { text: "⏸️ Выключить", callback_data: "diag_off" }
+                    : { text: "▶️ Включить", callback_data: "diag_on" },
+                ],
+                [{ text: "📊 Размер логов", callback_data: "diag_logs_size" }],
+                [{ text: "📥 Скачать логи", callback_data: "diag_logs_download" }],
+                [{ text: "◀️ Назад", callback_data: "menu_admin_panel" }],
+              ],
+            },
+          }
+        );
+
+        bot.answerCallbackQuery(query.id, {
+          text: enabled ? "▶️ Диагностика включена" : "⏸️ Диагностика выключена",
+          show_alert: false,
+        });
+      } catch (error) {
+        console.error("Ошибка изменения состояния диагностики:", error);
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Ошибка",
+          show_alert: true,
+        });
+      }
+      return;
+    }
+
+    // Размер логов (для админа)
+    if (data === "diag_logs_size") {
+      if (!isAdmin(userId)) {
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Доступ запрещен",
+          show_alert: true,
+        });
+        return;
+      }
+
+      try {
+        const { exec } = await import("child_process");
+        const { promisify } = await import("util");
+        const execAsync = promisify(exec);
+
+        const targets = [
+          "/root/.pm2/logs",
+          "/var/log/xray",
+          "/home/yaronetworktool-bot/bot/backup.log",
+        ];
+
+        const { stdout } = await execAsync(
+          `du -sh ${targets.join(" ")} 2>/dev/null; echo "---"; du -sh /root/.pm2/logs/*vpn* 2>/dev/null | sort -rh | head -6`
+        );
+
+        bot.editMessageText(
+          `📊 <b>Размер логов</b>\n\n<pre>${stdout.trim()}</pre>`,
+          {
+            chat_id: chatId,
+            message_id: query.message.message_id,
+            parse_mode: "HTML",
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: "📥 Скачать логи", callback_data: "diag_logs_download" }],
+                [{ text: "🔄 Обновить", callback_data: "diag_logs_size" }],
+                [{ text: "◀️ Назад", callback_data: "menu_diagnostics" }],
+              ],
+            },
+          }
+        );
+
+        bot.answerCallbackQuery(query.id, { text: "✅ Готово" });
+      } catch (error) {
+        console.error("Ошибка подсчёта размера логов:", error);
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Ошибка",
+          show_alert: true,
+        });
+      }
+      return;
+    }
+
+    // Скачивание логов (для админа) — архивируем и отправляем файлом
+    if (data === "diag_logs_download") {
+      if (!isAdmin(userId)) {
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Доступ запрещен",
+          show_alert: true,
+        });
+        return;
+      }
+
+      try {
+        bot.answerCallbackQuery(query.id, {
+          text: "⏳ Формирую архив логов...",
+          show_alert: false,
+        });
+
+        const { exec } = await import("child_process");
+        const { promisify } = await import("util");
+        const execAsync = promisify(exec);
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const archivePath = `/tmp/vpn-logs-${stamp}.tar.gz`;
+
+        // Собираем логи vpn-сервисов + xray (последние файлы, без ротированных гигантских)
+        await execAsync(
+          `tar -czf "${archivePath}" ` +
+            `--ignore-failed-read ` +
+            `/root/.pm2/logs/vpn-api-*.log ` +
+            `/root/.pm2/logs/vpn-bot-*.log ` +
+            `/var/log/xray/*.log ` +
+            `2>/dev/null || true`
+        );
+
+        const { stdout } = await execAsync(`ls -la "${archivePath}" 2>/dev/null || echo MISSING`);
+        if (stdout.includes("MISSING")) {
+          throw new Error("Не удалось создать архив");
+        }
+
+        await bot.sendDocument(chatId, archivePath, {
+          caption: "📥 Логи VPN-сервисов (api, bot, xray)",
+        });
+
+        await execAsync(`rm -f "${archivePath}"`);
+      } catch (error) {
+        console.error("Ошибка скачивания логов:", error);
+        bot.sendMessage(chatId, `❌ Не удалось собрать логи: ${error.message}`);
       }
       return;
     }

@@ -50,6 +50,9 @@ export async function handleMenuCommand(bot, msg, isAdmin, apiClient) {
           { text: '🔍 Диагностика блокировок', callback_data: 'menu_tspu' }
         ],
         [
+          { text: '🛠 Админ-панель', callback_data: 'menu_admin_panel' }
+        ],
+        [
           { text: '❓ Помощь', callback_data: 'menu_help' }
         ],
         [
@@ -919,9 +922,6 @@ export async function handleMenuCallback(bot, query, data, isAdmin, apiClient, g
               { text: '🟢 prod (89.124.70.156)', callback_data: 'tspu_check_89.124.70.156' }
             ],
             [
-              { text: '🟡 rus (185.244.172.188)', callback_data: 'tspu_check_185.244.172.188' }
-            ],
-            [
               { text: '◀️ Назад в меню', callback_data: 'back_to_menu' }
             ]
           ]
@@ -1025,6 +1025,134 @@ export async function handleMenuCallback(bot, query, data, isAdmin, apiClient, g
               }
             }
           );
+        }
+        break;
+      }
+
+      case 'menu_admin_panel': {
+        if (!isAdmin(userId)) {
+          await bot.sendMessage(chatId, "❌ Доступ запрещен");
+          return;
+        }
+
+        const adminPanelKeyboard = {
+          inline_keyboard: [
+            [{ text: '💾 Бэкапы', callback_data: 'menu_backups' }],
+            [{ text: '📈 Мониторинг', callback_data: 'menu_monitoring' }],
+            [{ text: '🩺 Диагностика', callback_data: 'menu_diagnostics' }],
+            [{ text: '◀️ Назад в меню', callback_data: 'back_to_menu' }]
+          ]
+        };
+
+        await bot.sendMessage(chatId,
+          '🛠 <b>Админ-панель</b>\n\nВыберите раздел:',
+          { parse_mode: 'HTML', reply_markup: adminPanelKeyboard }
+        );
+        break;
+      }
+
+      case 'menu_backups': {
+        if (!isAdmin(userId)) {
+          await bot.sendMessage(chatId, "❌ Доступ запрещен");
+          return;
+        }
+
+        const backupsKeyboard = {
+          inline_keyboard: [
+            [{ text: '💾 Создать бэкап', callback_data: 'admin_backup' }],
+            [{ text: '📂 Список бэкапов', callback_data: 'admin_list_backups' }],
+            [{ text: '🗑 Очистить старые', callback_data: 'admin_cleanup_backups' }],
+            [{ text: '◀️ Назад', callback_data: 'menu_admin_panel' }]
+          ]
+        };
+
+        await bot.sendMessage(chatId,
+          '💾 <b>Резервные копии</b>\n\n' +
+          'Автобэкап: каждое воскресенье в 03:00\n' +
+          'Хранение: последние 30 копий\n\n' +
+          'Выберите действие:',
+          { parse_mode: 'HTML', reply_markup: backupsKeyboard }
+        );
+        break;
+      }
+
+      case 'menu_monitoring': {
+        if (!isAdmin(userId)) {
+          await bot.sendMessage(chatId, "❌ Доступ запрещен");
+          return;
+        }
+
+        try {
+          const fs = await import('fs');
+          const ALERTS_FILE = '/home/xray-vpn/alerts.log';
+          let alertsText = '📭 Алертов пока нет — система мониторинга не фиксировала событий.';
+
+          if (fs.existsSync(ALERTS_FILE)) {
+            const content = fs.readFileSync(ALERTS_FILE, 'utf8').trim();
+            if (content) {
+              const lines = content.split('\n').slice(-10);
+              alertsText = lines.map(l => `• ${l}`).join('\n');
+            }
+          }
+
+          const monitoringKeyboard = {
+            inline_keyboard: [
+              [{ text: '🔄 Обновить', callback_data: 'menu_monitoring' }],
+              [{ text: '◀️ Назад', callback_data: 'menu_admin_panel' }]
+            ]
+          };
+
+          await bot.sendMessage(chatId,
+            `📈 <b>Мониторинг — последние алерты</b>\n\n${alertsText}`,
+            { parse_mode: 'HTML', reply_markup: monitoringKeyboard }
+          );
+        } catch (error) {
+          console.error('[MONITORING] Ошибка чтения алертов:', error);
+          await bot.sendMessage(chatId, '❌ Не удалось прочитать алерты.');
+        }
+        break;
+      }
+
+      case 'menu_diagnostics': {
+        if (!isAdmin(userId)) {
+          await bot.sendMessage(chatId, "❌ Доступ запрещен");
+          return;
+        }
+
+        try {
+          const fs = await import('fs');
+          const STATE_FILE = '/home/yaronetworktool-bot/bot/diagnostics-state.json';
+          let state = { enabled: false };
+          try {
+            if (fs.existsSync(STATE_FILE)) {
+              state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+            }
+          } catch { /* повреждённый файл — считаем выключенным */ }
+
+          const status = state.enabled ? '▶️ Включена' : '⏸️ Выключена';
+
+          const diagnosticsKeyboard = {
+            inline_keyboard: [
+              state.enabled
+                ? [{ text: '⏸️ Выключить диагностику', callback_data: 'diag_off' }]
+                : [{ text: '▶️ Включить диагностику', callback_data: 'diag_on' }],
+              [{ text: '📊 Размер логов', callback_data: 'diag_logs_size' }],
+              [{ text: '📥 Скачать логи', callback_data: 'diag_logs_download' }],
+              [{ text: '◀️ Назад', callback_data: 'menu_admin_panel' }]
+            ]
+          };
+
+          await bot.sendMessage(chatId,
+            `🩺 <b>Диагностика</b>\n\n` +
+            `Статус: ${status}\n\n` +
+            `При включении: каждые 5 минут проверяются логи на ошибки (429/краши), ` +
+            `админ получает сообщение о проблеме и о её устранении.\n\n` +
+            `Также доступны размер логов и их скачивание.`,
+            { parse_mode: 'HTML', reply_markup: diagnosticsKeyboard }
+          );
+        } catch (error) {
+          console.error('[DIAGNOSTICS] Ошибка:', error);
+          await bot.sendMessage(chatId, '❌ Ошибка диагностики.');
         }
         break;
       }

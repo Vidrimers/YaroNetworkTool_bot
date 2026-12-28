@@ -88,6 +88,22 @@ else
     echo -e "${GREEN}✓ Очистка не требуется${NC}"
 fi
 
+# Уведомление администратору в Telegram об успешном бэкапе
+# Токен и ID админа читаются из .env (секреты не хардкодятся)
+if [ -f "$PROJECT_ROOT/.env" ]; then
+    TG_TOKEN=$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$PROJECT_ROOT/.env" | cut -d= -f2- | tr -d '"' | tr -d '\r')
+    TG_ADMIN=$(grep -m1 '^TELEGRAM_ADMIN_ID=' "$PROJECT_ROOT/.env" | cut -d= -f2- | tr -d '"' | tr -d '\r')
+    if [ -n "$TG_TOKEN" ] && [ -n "$TG_ADMIN" ]; then
+        TG_TEXT=$(printf '✅ Бэкап создан\n📦 %s.tar.gz\n📊 %s\n📅 %s' "$BACKUP_NAME" "$BACKUP_SIZE" "$(date '+%d.%m.%Y %H:%M')")
+        curl -s -m 10 "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TG_ADMIN}" \
+            --data-urlencode "text=${TG_TEXT}" > /dev/null 2>&1 || true
+        echo -e "${GREEN}✓ Уведомление админу отправлено${NC}"
+    else
+        echo -e "${YELLOW}⚠ Токен/ID админа не найдены в .env — уведомление не отправлено${NC}"
+    fi
+fi
+
 echo ""
 echo -e "${GREEN}=== Резервное копирование завершено ===${NC}"
 echo "Архив: $BACKUP_DIR/${BACKUP_NAME}.tar.gz"
