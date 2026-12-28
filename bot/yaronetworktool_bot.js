@@ -6551,7 +6551,10 @@ bot.on('message', async (msg) => {
 // ============================================================================
 
 bot.on("polling_error", (error) => {
-  console.error("Polling error:", error);
+  // Логируем только суть (code/message), без дампа объекта (~15KB на ошибку)
+  const code = error?.code || error?.response?.statusCode || "";
+  const message = error?.message || String(error);
+  console.error(`Polling error: ${code} ${message}`);
 });
 
 process.on("SIGINT", async () => {
