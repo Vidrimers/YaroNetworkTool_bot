@@ -315,6 +315,9 @@ export async function handleMenuCallback(bot, query, data, isAdmin, apiClient, g
           const keyboard = {
             inline_keyboard: [
               [
+                { text: "🔌 Соединения (протоколы)", callback_data: "menu_connections" }
+              ],
+              [
                 { text: "🔄 Обновить", callback_data: "menu_server" }
               ],
               [
@@ -336,6 +339,92 @@ export async function handleMenuCallback(bot, query, data, isAdmin, apiClient, g
           });
         }
         break;
+
+      case 'menu_connections': {
+        // Текущие соединения по протоколам + живой трафик xray (только для админа)
+        if (!isAdmin(userId)) {
+          await bot.sendMessage(chatId, "❌ Доступ запрещен");
+          return;
+        }
+
+        await bot.sendMessage(chatId, "⏳ Собираю соединения...");
+
+        try {
+          const result = await apiClient.getProtocolConnections();
+          if (!result || !result.success) {
+            throw new Error("Неверный ответ API");
+          }
+
+          const toGB = (bytes) => (bytes / (1024 ** 3)).toFixed(2);
+          const fmtPorts = (ports) => ports.map(p => p.port);
+
+          let msg = "🔌 <b>Соединения по протоколам</b>\n";
+          msg += `🕐 ${new Date(result.timestamp).toLocaleString("ru-RU")}\n\n`;
+
+          msg += "<b>📡 Порты сервера</b> <i>(соединения сейчас | трафик с момента старта xray)</i>:\n";
+          for (const p of result.ports) {
+            const mark = p.connections > 0 ? "✅" : "⚪";
+            let line = `  ${mark} <b>${p.port}</b> ${p.name}: <b>${p.connections}</b> соед.`;
+            if (p.traffic && (p.traffic.uplink > 0 || p.traffic.downlink > 0)) {
+              line += ` | ↑ ${toGB(p.traffic.uplink)} / ↓ ${toGB(p.traffic.downlink)} ГБ`;
+            }
+            msg += line + "\n";
+          }
+
+          const hy = result.hysteria2;
+          if (hy) {
+            const hyMark = hy.listening ? (hy.connects_30m > 0 ? "✅" : "⚪") : "❌";
+            msg += `  ${hyMark} ${hy.port} Hysteria2 (${hy.protocol}): слушает ${hy.listening ? "✓" : "✗"}`;
+            msg += `, подключений за 30 мин: <b>${hy.connects_30m}</b>\n`;
+            if (hy.clients && hy.clients.length > 0) {
+              msg += `     клиенты: ${hy.clients.join(", ")}\n`;
+            }
+          }
+          msg += `\n<b>Всего соединений (TCP):</b> ${result.total_connections}\n\n`;
+
+          if (result.top_clients && result.top_clients.length > 0) {
+            msg += "<b>👥 Клиенты:</b>\n";
+            for (const c of result.top_clients) {
+              msg += `  <code>${c.ip}</code> — ${c.connections} соед. (порты: ${fmtPorts(c.ports).join(", ")})\n`;
+            }
+            msg += "\n";
+          }
+
+          if (result.users_traffic && result.users_traffic.length > 0) {
+            const since = result.xray_started ? `с ${result.xray_started}` : "с последнего рестарта xray";
+            msg += `<b>📊 Трафик клиентов (${since}):</b>\n`;
+            for (const u of result.users_traffic.slice(0, 10)) {
+              msg += `  <b>${u.name}</b>: ↑ ${toGB(u.uplink)} / ↓ ${toGB(u.downlink)} ГБ\n`;
+            }
+          } else {
+            msg += "<i>📊 Трафик клиентов: данных пока нет (рестарт xray сбрасывает счётчики)</i>\n";
+          }
+
+          const connectionsKeyboard = {
+            inline_keyboard: [
+              [{ text: "🔄 Обновить", callback_data: "menu_connections" }],
+              [{ text: "◀️ Назад к серверу", callback_data: "menu_server" }],
+            ],
+          };
+
+          // Удаляем сообщение "Собираю..." и отправляем результат
+          await bot.sendMessage(chatId, msg, {
+            parse_mode: "HTML",
+            reply_markup: connectionsKeyboard,
+          });
+        } catch (error) {
+          console.error("[CONNECTIONS] Ошибка:", error);
+          await bot.sendMessage(chatId, `❌ Не удалось получить соединения: ${error.message}`, {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: "🔄 Попробовать снова", callback_data: "menu_connections" }],
+                [{ text: "◀️ Назад", callback_data: "menu_server" }],
+              ],
+            },
+          });
+        }
+        break;
+      }
 
       case 'menu_xray':
         // Управление Xray сервисом (только для админа)

@@ -194,6 +194,14 @@ class APIClient {
   }
 
   /**
+   * Текущие соединения по протоколам + живой трафик по клиентам (xray stats)
+   * @returns {Promise<Object>} - { ports, top_clients, users_traffic, ... }
+   */
+  async getProtocolConnections() {
+    return this.request("/api/stats/connections", "GET");
+  }
+
+  /**
    * Получить топ клиентов по трафику
    * @returns {Promise<Array>} - Топ клиентов
    */
