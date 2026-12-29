@@ -3943,8 +3943,16 @@ bot.on("callback_query", async (query) => {
           `du -sh ${targets.join(" ")} 2>/dev/null; echo "---"; du -sh /root/.pm2/logs/*vpn* 2>/dev/null | sort -rh | head -6`
         );
 
+        // Статус недельной ротации xray
+        let rotateStatus = "❌ выключена";
+        try {
+          await execAsync("test -f /etc/logrotate.d/xray");
+          rotateStatus = "✅ включена (еженедельно, хранит 6 копий)";
+        } catch { /* файла нет — выключена */ }
+
         bot.editMessageText(
-          `📊 <b>Размер логов</b>\n\n<pre>${stdout.trim()}</pre>`,
+          `📊 <b>Размер логов</b>\n\n<pre>${stdout.trim()}</pre>\n` +
+            `🔄 Ротация xray: ${rotateStatus}`,
           {
             chat_id: chatId,
             message_id: query.message.message_id,
@@ -3952,7 +3960,12 @@ bot.on("callback_query", async (query) => {
             reply_markup: {
               inline_keyboard: [
                 [{ text: "📥 Скачать логи", callback_data: "diag_logs_download" }],
+                [{ text: "🧹 Очистить логи", callback_data: "diag_logs_clean" }],
                 [{ text: "🔄 Обновить", callback_data: "diag_logs_size" }],
+                [{
+                  text: rotateStatus.startsWith("✅") ? "🚫 Выключить ротацию xray" : "✅ Включить ротацию xray",
+                  callback_data: "diag_logrotate_toggle",
+                }],
                 [{ text: "◀️ Назад", callback_data: "menu_diagnostics" }],
               ],
             },
@@ -4015,6 +4028,137 @@ bot.on("callback_query", async (query) => {
       } catch (error) {
         console.error("Ошибка скачивания логов:", error);
         bot.sendMessage(chatId, `❌ Не удалось собрать логи: ${error.message}`);
+      }
+      return;
+    }
+
+    // Очистка логов (для админа): удаляем ротированные pm2-файлы, обрезаем текущие xray через logrotate
+    if (data === "diag_logs_clean") {
+      if (!isAdmin(userId)) {
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Доступ запрещен",
+          show_alert: true,
+        });
+        return;
+      }
+
+      try {
+        const { exec } = await import("child_process");
+        const { promisify } = await import("util");
+        const execAsync = promisify(exec);
+
+        bot.answerCallbackQuery(query.id, { text: "🧹 Чистлю...", show_alert: false });
+
+        const { stdout: before } = await execAsync(
+          "du -sh /root/.pm2/logs /var/log/xray 2>/dev/null"
+        );
+
+        // 1) Удаляем ротированные pm2-логи (с датой в имени) и все .gz — текущие файлы не трогаем
+        await execAsync(
+          'find /root/.pm2/logs -type f \\( -name "*__20*.log" -o -name "*.gz" \\) -delete 2>/dev/null || true'
+        );
+
+        // 2) Если включена ротация xray — обрезаем текущие логи штатно (copytruncate, без перезапуска xray)
+        try {
+          await execAsync("logrotate -f /etc/logrotate.d/xray");
+          // 3) Сразу сжимаем свежие копии
+          await execAsync("gzip -f /var/log/xray/*.1 2>/dev/null || true");
+        } catch { /* ротации нет — пропускаем */ }
+
+        const { stdout: after } = await execAsync(
+          "du -sh /root/.pm2/logs /var/log/xray 2>/dev/null"
+        );
+
+        bot.editMessageText(
+          `🧹 <b>Очистка логов завершена</b>\n\n` +
+            `<b>Было:</b>\n<pre>${before.trim()}</pre>\n` +
+            `<b>Стало:</b>\n<pre>${after.trim()}</pre>\n\n` +
+            `<i>Текущие (рабочие) файлы логов не удалялись — только ротированные копии и обрезка.</i>`,
+          {
+            chat_id: chatId,
+            message_id: query.message.message_id,
+            parse_mode: "HTML",
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: "📊 Размер логов", callback_data: "diag_logs_size" }],
+                [{ text: "◀️ Назад", callback_data: "menu_diagnostics" }],
+              ],
+            },
+          }
+        );
+      } catch (error) {
+        console.error("Ошибка очистки логов:", error);
+        bot.answerCallbackQuery(query.id, {
+          text: `❌ Ошибка: ${error.message}`,
+          show_alert: true,
+        });
+      }
+      return;
+    }
+
+    // Включение/выключение недельной ротации xray-логов
+    if (data === "diag_logrotate_toggle") {
+      if (!isAdmin(userId)) {
+        bot.answerCallbackQuery(query.id, {
+          text: "❌ Доступ запрещен",
+          show_alert: true,
+        });
+        return;
+      }
+
+      try {
+        const fs = await import("fs");
+        const CONFIG_PATH = "/etc/logrotate.d/xray";
+        const CONFIG_CONTENT = `/var/log/xray/*.log {
+    weekly
+    rotate 6
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+`;
+
+        let enabled;
+        if (fs.existsSync(CONFIG_PATH)) {
+          fs.unlinkSync(CONFIG_PATH); // выключаем
+          enabled = false;
+        } else {
+          fs.writeFileSync(CONFIG_PATH, CONFIG_CONTENT); // включаем
+          enabled = true;
+        }
+
+        bot.editMessageText(
+          enabled
+            ? `✅ <b>Недельная ротация xray включена</b>\n\n` +
+                `Раз в неделю логи xray будут обрезаться (copytruncate — без перезапуска xray).\n` +
+                `Хранится 6 сжатых копий, старые удаляются автоматически.`
+            : `🚫 <b>Недельная ротация xray выключена</b>\n\n` +
+                `Логи xray будут расти без ограничений. Включите обратно, чтобы не забивать диск.`,
+          {
+            chat_id: chatId,
+            message_id: query.message.message_id,
+            parse_mode: "HTML",
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: "📊 Размер логов", callback_data: "diag_logs_size" }],
+                [{ text: "◀️ Назад", callback_data: "menu_diagnostics" }],
+              ],
+            },
+          }
+        );
+
+        bot.answerCallbackQuery(query.id, {
+          text: enabled ? "✅ Ротация включена" : "🚫 Ротация выключена",
+          show_alert: false,
+        });
+      } catch (error) {
+        console.error("Ошибка переключения ротации:", error);
+        bot.answerCallbackQuery(query.id, {
+          text: `❌ Ошибка: ${error.message}`,
+          show_alert: true,
+        });
       }
       return;
     }
