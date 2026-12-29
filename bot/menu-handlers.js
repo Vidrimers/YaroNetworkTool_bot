@@ -1621,90 +1621,73 @@ export async function handleMenuCallback(bot, query, data, isAdmin, apiClient, g
       default:
         // Динамические callback'и
         if (data.startsWith('tspu_check_')) {
-          const targetIp = data.replace('tspu_check_', '');
-
           if (!isAdmin(userId)) {
             await bot.sendMessage(chatId, "❌ Доступ запрещен");
             return;
           }
 
-          await bot.sendMessage(chatId, `⏳ Проверяю сервер ${targetIp}...`);
-
           try {
-            const result = await apiClient.checkTSPU(targetIp);
-
-            let msg = `📊 <b>Диагностика — ${result.ip}</b>\n`;
-            msg += `🕐 ${new Date(result.timestamp).toLocaleString('ru-RU')}\n\n`;
-
-            // Пинг
-            if (result.ping?.reachable) {
-              msg += `🔌 Пинг: ${result.ping.latency_ms}ms ✅ | Потери: ${result.ping.packet_loss}\n\n`;
-            } else {
-              msg += `🔌 Пинг: Недоступен ❌\n\n`;
-            }
-
-            // Порты
-            msg += `<b>📡 TCP порты:</b>\n`;
-            const ports = result.ports || {};
-            for (const [port, info] of Object.entries(ports)) {
-              const status = info.open ? `✅ ${info.time_ms}ms` : '❌';
-              msg += `  ${port} (${info.name}) ${status}\n`;
-            }
-            msg += `\n`;
-
-            // SNI
-            msg += `<b>🎭 SNI фильтрация:</b>\n`;
-            const sni = result.sni || {};
-            for (const [domain, info] of Object.entries(sni)) {
-              const status = info.pass ? `✅ ${info.cert || 'OK'}` : `❌ ${info.error || 'Заблокирован'}`;
-              msg += `  ${domain} ${status}\n`;
-            }
-            msg += `\n`;
-
-            // DNS
-            const dns = result.dns || {};
-            msg += `<b>🌐 DNS:</b>\n`;
-            if (dns.system) {
-              msg += `  Системный → ${dns.system.ip || 'нет ответа'} ${dns.system.ok ? '✅' : '❌'}\n`;
-            }
-            if (dns.doh_1111) {
-              msg += `  DoH 1.1.1.1 → ${dns.doh_1111.ip || 'нет ответа'} ${dns.doh_1111.ok ? '✅' : '❌'}\n`;
-            }
-            msg += `  Spoofing: ${dns.spoofing ? '⚠️ ДА' : 'НЕТ'}\n\n`;
-
-            // ТСПУ режим
-            const modeMap = {
-              'none': '✅ Блокировок нет',
-              'allowlist': '⚠️ Режим белого списка',
-              'blocklist': '⚠️ Режим чёрного списка',
-              'unknown': '❓ Не определён',
-            };
-            msg += `<b>📡 Режим ТСПУ:</b> ${modeMap[result.tspu_mode] || '❓ Не определён'}\n`;
-
-            const tspuResultKeyboard = {
+            const result = await apiClient.getLastTSPUReport();
+            const keyboard = {
               inline_keyboard: [
-                [{ text: '🔄 Обновить', callback_data: `tspu_check_${targetIp}` }],
-                [
-                  { text: '🟢 prod', callback_data: 'tspu_check_89.124.70.156' },
-                  { text: '🟡 rus', callback_data: 'tspu_check_185.244.172.188' }
-                ],
-                [{ text: '◀️ Назад в меню', callback_data: 'back_to_menu' }]
-              ]
+                [{ text: '🔄 Обновить', callback_data: 'tspu_check_router' }],
+                [{ text: '◀️ Назад в меню', callback_data: 'back_to_menu' }],
+              ],
             };
 
-            await bot.sendMessage(chatId, msg, {
-              parse_mode: "HTML",
-              reply_markup: tspuResultKeyboard
-            });
+            if (!result || !result.success || !result.report) {
+              await bot.sendMessage(chatId,
+                '🔍 <b>Диагностика блокировок ТСПУ</b>\n\n' +
+                '📭 Отчёт ещё не поступал.\n\n' +
+                'Проверка выполняется автоматически с роутера (ваша сеть, РФ) каждые 30 минут.',
+                { parse_mode: 'HTML', reply_markup: keyboard }
+              );
+              return;
+            }
+
+            const r = result.report;
+            const tcp = r.tcp || {};
+            const http = r.http || {};
+            const dns = r.dns || {};
+
+            const mark = (v) => (['open', '200', '302', '301'].includes(String(v))) ? '✅' : '❌';
+
+            let msg = '🔍 <b>Диагностика ТСПУ — из вашей сети (роутер, РФ)</b>\n';
+            msg += `🕐 Отчёт: <code>${r.router_ts || '?'}</code>\n`;
+            msg += `📥 Получен: <code>${(r.received_at || '').slice(0, 16).replace('T', ' ')}</code>\n\n`;
+
+            msg += '<b>📡 TCP-порты сервера:</b>\n';
+            const portNames = { p8443: '8443 Reality XHTTP', p8448: '8448 SS2022', p443: '443 HTTPS', p2053: '2053 WS TLS' };
+            for (const [key, label] of Object.entries(portNames)) {
+              msg += `  ${mark(tcp[key])} ${label} — <code>${tcp[key] || '?'}</code>\n`;
+            }
+            msg += '\n';
+
+            msg += `<b>🚀 Reality (через SNI):</b> ${mark(r.reality_https)} <code>${r.reality_https}</code>\n`;
+            msg += `<b>🌐 Instagram (чёрный список):</b> ${mark(http.instagram)} <code>${http.instagram}</code>\n`;
+            msg += `<b>✅ Ya.ru (белый список):</b> ${mark(http.yandex)} <code>${http.yandex}</code>\n\n`;
+
+            msg += '<b>🌍 DNS (системный vs DoH):</b>\n';
+            msg += `  instagram.com: <code>${dns.ig_system || '?'}</code> / <code>${dns.ig_doh || '?'}</code>\n`;
+            msg += `  ya.ru: <code>${dns.ya_system || '?'}</code>\n`;
+            msg += `  Подмена DNS: ${dns.spoofing === 'yes' ? '⚠️ ДА' : '✅ нет'}\n\n`;
+
+            // Итог
+            const realityOk = String(r.reality_https) === '200';
+            const igBlocked = String(http.instagram) === '000' || String(http.instagram) === '';
+            if (realityOk && !igBlocked) {
+              msg += '<b>💡 Итог: блокировок не обнаружено</b> — VPN-ноды и заблокированный ресурс доступны.\n';
+            } else if (realityOk) {
+              msg += '<b>💡 Итог: VPN работает</b>, часть ресурсов (Instagram) блокируется — это нормально для РФ.\n';
+            } else {
+              msg += '<b>💡 Итог: проблемы с доступностью VPN-нод из вашей сети</b> — проверьте позже или смените сеть.\n';
+            }
+
+            await bot.sendMessage(chatId, msg, { parse_mode: 'HTML', reply_markup: keyboard });
           } catch (error) {
-            console.error('[TSPU] Ошибка диагностики:', error);
-            await bot.sendMessage(chatId, `❌ Ошибка диагностики сервера ${targetIp}. Попробуйте позже.`, {
-              reply_markup: {
-                inline_keyboard: [
-                  [{ text: '🔄 Попробовать снова', callback_data: `tspu_check_${targetIp}` }],
-                  [{ text: '◀️ Назад в меню', callback_data: 'back_to_menu' }]
-                ]
-              }
+            console.error('[TSPU] Ошибка получения отчёта:', error);
+            await bot.sendMessage(chatId, '❌ Не удалось получить отчёт диагностики. Попробуйте позже.', {
+              reply_markup: { inline_keyboard: [[{ text: '◀️ Назад в меню', callback_data: 'back_to_menu' }]] },
             });
           }
           return;

@@ -353,6 +353,14 @@ class APIClient {
     return this.request("/api/tspu/check", "POST", ip ? { ip } : {});
   }
 
+  /**
+   * Получить последний отчёт диагностики с роутера (из РФ-сети)
+   * @returns {Promise<Object>} - { success, report } или { success: false }
+   */
+  async getLastTSPUReport() {
+    return this.request("/api/tspu/last-report", "GET");
+  }
+
   // ============================================================================
   // СИСТЕМНЫЕ ОПЕРАЦИИ
   // ============================================================================
